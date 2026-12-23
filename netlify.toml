@@ -1,0 +1,5 @@
+# The app lives in a subfolder. This points Netlify at it; the publish and
+# functions settings come from the netlify.toml inside that folder.
+# If the folder is renamed or moved, update this path.
+[build]
+  base = "Gota95_MITECO_Integracao_Validada"
