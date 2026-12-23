@@ -69,32 +69,98 @@ $('discountcards').innerHTML=data.map(s=>`<div class="discount"><div class="bran
 $('bars').innerHTML=ranked.length?ranked.map((s,i)=>`<div class="chart-entry"><div class="chart-heading"><span><span class="chart-rank">${i+1}º</span>${s.name}</span><strong>${fmt(s.calc.effective)} €/L</strong></div><div class="chart-track"><div class="chart-fill ${i===0?'chart-winner':''}" style="width:${Math.max(1,100*s.calc.effective/Math.max(.01,worst.calc.effective))}%"></div></div><div class="chart-sub">${i===0?'Melhor preço':'+'+eur(s.calc.total-best.calc.total)+' em '+liters+' L'}</div></div>`).join(''):'<p class="muted">Introduz preços confirmados para visualizar a comparação.</p>' ;$('costrows').innerHTML=ranked.map((s,i)=>`<div class="row"><span>${i+1}. ${s.name}</span><strong>${eur(s.calc.total)}</strong></div><div class="hint">${i===0?'Mais barato':'+'+eur(s.calc.total-best.calc.total)+' face ao mais barato'}</div>`).join('');
 $('history').innerHTML=data.map(s=>`<div class="row" style="padding:10px 0;border-bottom:1px solid #2c4056;flex-wrap:wrap"><div><strong>${s.name}</strong><div class="hint">${esc(s.source||'Referência/manual')} · ${esc(stamp(s.updated))}</div></div><div class="flex" style="gap:10px"><label>Anterior (€/L)<input type="number" min="0.5" max="5" step="0.001" data-history="previous" data-id="${s.id}" value="${valid(s.previous)?s.previous:''}" placeholder="—" style="width:125px"></label><label>Atual (€/L)<input type="number" min="0.5" max="5" step="0.001" data-history="price" data-id="${s.id}" value="${valid(s.price)?s.price:''}" placeholder="—" style="width:125px"></label><label>Data de atualização<input type="datetime-local" data-history="updated" data-id="${s.id}" value="${localInput(s.updated)}" style="width:205px"></label></div></div>`).join('');$('history').querySelectorAll('input').forEach(el=>el.addEventListener('change',()=>{const s=data.find(x=>x.id===el.dataset.id);const v=el.value.trim();if(el.dataset.history==='updated'){s.updated=v?new Date(v).toISOString():null;s.dateKind=null;save();render();return}if(v!==''&&!valid(v)){alert('Introduz um preço entre 0,500 € e 5,000 €.');render();return}const n=v===''?null:Math.round(Number(v)*1000)/1000;if(el.dataset.history==='price'){if(valid(s.price)&&n!==s.price)s.previous=s.price;s.price=n;s.updated=n?new Date().toISOString():null;s.source='Introdução manual';s.dateKind=null}else{s.previous=n}save();render()}));}
 $('liters').addEventListener('change',e=>{liters=Number(e.target.value)||60;render()});$('clearDiscounts').addEventListener('click',()=>{data.forEach(s=>s.discount={percent:0,perLiter:0,fixed:0,card:'',active:true});save();render()});$('export').addEventListener('click',()=>{const lines=['Posto;Preco_atual;Preco_anterior;Atualizacao;Desconto_percentual;Desconto_EUR_L;Desconto_fixo_EUR;Campanha;Promocao_ativa;Preco_efetivo_EUR_L;Total_EUR'];data.forEach(s=>{const c=moneyValue(s);lines.push([s.name,s.price??'',s.previous??'',s.updated??'',s.discount.percent,s.discount.perLiter,s.discount.fixed,JSON.stringify(s.discount.card||''),s.discount.active!==false,c?.effective.toFixed(3)??'',c?.total.toFixed(2)??''].join(';'))});const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\n')],{type:'text/csv;charset=utf-8'}));a.download='gasolina95-com-descontos.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500)});
+// Spain: the official server allows cross-origin responses (Access-Control-Allow-Origin: *).
+const readSpainDirect=(()=>{
+const norm=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim();
+const field=(r,...keys)=>{for(const key of keys){const actual=Object.keys(r||{}).find(k=>norm(k)===norm(key));if(actual!==undefined)return r[actual]}return null};
+const price=v=>{if(v===null||v===undefined||v==='')return null;const n=Number(String(v).replace(/\s/g,'').replace(',','.').replace(/[^0-9.]/g,''));return Number.isFinite(n)&&n>=0.5&&n<=5?Math.round(n*1000)/1000:null};
+const ES_SPECS=[
+ {id:'carbugal',ids:['8496','8497'],brand:/^CARBUGAL(?: TOMINO)?$/},
+ {id:'cepsa',ids:['786','787'],brand:/^(?:CEPSA|MOEVE)(?: TOMINO)?$/}
+];
+
+// The ministry timestamp is the snapshot, not an individual price-change date.
+// Its displayed clock is Spanish mainland time (Europe/Madrid).
+function snapshotStamp(v){
+ const m=/^(\d{2})\/(\d{2})\/(\d{4})[ T](\d{2}):(\d{2}):(\d{2})$/.exec(String(v||'').trim());
+ if(!m)return null;
+ const [,d,mo,y,h,mi,se]=m;
+ const wall=Date.UTC(+y,+mo-1,+d,+h,+mi,+se);
+ if(!Number.isFinite(wall))return null;
+ const fmt=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+ for(const offset of [1,2]){
+  const t=new Date(wall-offset*3600000);
+  const a=Object.fromEntries(fmt.formatToParts(t).map(x=>[x.type,x.value]));
+  if(a.year===y&&a.month===mo&&a.day===d&&a.hour===h&&a.minute===mi&&a.second===se)return t.toISOString();
+ }
+ return null;
+}
+function spanishMatches(body,out,notes,host){
+ if(norm(body?.ResultadoConsulta)!=='OK')throw Error('ResultadoConsulta inválido');
+ const rows=body.ListaEESSPrecio;
+ if(!Array.isArray(rows)||!rows.length)throw Error('Resposta espanhola sem postos');
+ const snapshotAt=snapshotStamp(body.Fecha);
+ for(const s of ES_SPECS){
+  const matches=s.ids.map(id=>rows.filter(r=>String(field(r,'IDEESS')).trim()===id));
+  if(matches.some(m=>m.length!==1)){notes.push(`Espanha: ${s.id} — identificação incompleta ou duplicada (IDs ${s.ids.join(', ')}).`);continue}
+  const group=matches.map(m=>m[0]);
+  if(group.some(r=>norm(field(r,'Municipio'))!=='TOMINO'||String(field(r,'IDMunicipio'))!=='5321'||String(field(r,'IDProvincia'))!=='36'||!s.brand.test(norm(field(r,'Rótulo')))||norm(field(r,'Tipo Venta'))!=='P')){
+   notes.push(`Espanha: ${s.id} — identidade ou tipo de venda não confirmado.`);continue
+  }
+  // This is a product-specific endpoint. Never fall back to E10 or Premium.
+  const vals=group.map(r=>{const v=String(field(r,'PrecioProducto')??'').trim();return /^\d+(?:[,.]\d{1,3})?$/.test(v)?price(v):null});
+  if(vals.some(v=>v===null)){notes.push(`Espanha: ${s.id} — gasolina 95 E5 sem preço válido.`);continue}
+  if(vals[0]!==vals[1]){notes.push(`Espanha: ${s.id} — preços diferentes entre os IDs ${s.ids.join(' e ')}; mantém-se o último preço até escolher um posto.`);continue}
+  out[s.id]={status:'verified',price:vals[0],updated:snapshotAt,dateKind:'snapshot',checkedAt:new Date().toISOString(),source:`MITECO — Gasolina 95 E5 · IDs ${s.ids.join(' / ')}`,ids:s.ids,host};
+ }
+}
+ const url='https://energia.serviciosmin.gob.es/ServiciosRestCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroMunicipioProducto/5321/1';
+ return async()=>{
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+  try{
+   const res=await fetch(url,{headers:{Accept:'application/json'},cache:'no-store',signal:controller.signal});
+   if(!res.ok)throw Error('HTTP '+res.status+' da fonte oficial');
+   const body=await res.json(),stations={},notes=[];
+   spanishMatches(body,stations,notes,'energia.serviciosmin.gob.es');
+   return {stations,notes};
+  }catch(e){throw Error(controller.signal.aborted?'tempo limite da consulta direta':e.message)}
+  finally{clearTimeout(timer)}
+ };
+})();
 async function refresh(){
  const badge=$('badge'),button=$('refresh');button.disabled=true;badge.textContent='◌ A consultar fontes oficiais...';
  let count=0;const notes=[];
- async function query(country,label){
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),22000);
-  try{
-   const res=await fetch('/.netlify/functions/prices?country='+country,{cache:'no-store',signal:controller.signal});
-   if(!res.ok)throw Error('HTTP '+res.status+' da função Netlify');
-   const json=await res.json();
-   if(!json.stations||typeof json.stations!=='object')throw Error('Resposta inválida da função Netlify');
+ function apply(json,country){
+   if(!json.stations||typeof json.stations!=='object')throw Error('Resposta inválida da fonte');
    for(const s of data){
     const isES=s.id==='cepsa'||s.id==='carbugal';if(isES!==(country==='es'))continue;
     const item=json.stations[s.id];if(item?.status!=='verified'||!valid(item.price))continue;
     const next=Number(item.price);
     if(valid(s.price)&&s.price!==next)s.previous=s.price;
-    // Do not carry an older timestamp over to a newly confirmed Spanish snapshot.
     s.updated=isES?(item.updated||null):(item.updated||(s.price===next?s.updated:null));
     s.price=next;s.dateKind=item.dateKind||null;s.source=item.source||'Fonte oficial';count++;
    }
    notes.push(...(Array.isArray(json.notes)?json.notes:[]));
    save();render();badge.textContent=`◌ ${count}/6 confirmados; a consultar...`;
+ }
+ async function queryNetlify(country,label){
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),22000);
+  try{
+   const res=await fetch('/.netlify/functions/prices?country='+country,{cache:'no-store',signal:controller.signal});
+   if(!res.ok)throw Error('HTTP '+res.status+' da função Netlify');
+   apply(await res.json(),country);
   }catch(e){notes.push(label+': '+(controller.signal.aborted?'tempo limite da função Netlify':e.message));}
   finally{clearTimeout(timer)}
  }
+ async function querySpain(){
+  let json;
+  try{json=await readSpainDirect()}
+  catch(e){notes.push('MITECO: consulta direta indisponível ('+e.message+'); tentativa pelo Netlify.');await queryNetlify('es','MITECO');return}
+  // A valid but ambiguous response must not be overridden by a different source.
+  apply(json,'es');
+ }
  try{
-  await Promise.all([query('pt','DGEG'),query('es','MITECO')]);
+  await Promise.all([queryNetlify('pt','DGEG'),querySpain()]);
   badge.textContent=`● ${count}/6 postos confirmados`;
   $('sourceNote').textContent=`Consulta concluída: ${count} de 6 postos identificados com segurança. ${notes.join(' ')} Os restantes mantêm os últimos valores conhecidos (que podem estar desatualizados). Os descontos são locais a este navegador.`;
  }finally{button.disabled=false}
