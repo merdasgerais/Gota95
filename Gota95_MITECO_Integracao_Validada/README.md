@@ -56,3 +56,4 @@ Consultar **TESTES.md** para os resultados reais das APIs, IDs, diagnóstico e l
 Documentação Netlify:
 - https://docs.netlify.com/api-and-cli-guides/cli-guides/get-started-with-cli/
 - https://docs.netlify.com/build/functions/configuration/
+##Atualização da configuração Netlify
