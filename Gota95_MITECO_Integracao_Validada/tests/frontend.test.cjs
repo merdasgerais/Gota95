@@ -1,0 +1,35 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const html=fs.readFileSync(require('node:path').join(__dirname,'../public/index.html'),'utf8');
+const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+test('frontend: atualização parcial, descontos locais, litros, ranking, histórico',async()=>{
+ const nodes=new Map();
+ const get=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',innerHTML:'',handlers:{},addEventListener(e,fn){this.handlers[e]=fn},querySelectorAll(){return []}});return nodes.get(id)};
+ let saved={carbugal:{price:1.55,updated:'2026-12-01T10:00:00Z',discount:{percent:0,perLiter:.1,fixed:2,card:'Teste',active:true}},cepsa:{price:1.8,discount:{percent:5}}};
+ const requests=[];
+ const context={document:{getElementById:get},localStorage:{getItem:k=>{assert.equal(k,'gas95-v4');return JSON.stringify(saved)},setItem:(k,v)=>{assert.equal(k,'gas95-v4');saved=JSON.parse(v)}},fetch:async url=>{
+  requests.push(url);
+  if(url.endsWith('pt'))return {ok:false,status:504};
+  return {ok:true,json:async()=>({stations:{carbugal:{status:'verified',price:1.50,updated:'2026-12-23T10:30:25Z',dateKind:'snapshot'}},notes:['Teste parcial']})};
+ },setTimeout,clearTimeout,AbortController,console};
+ vm.runInNewContext(script,context);
+ assert.match(html,/<option value="40">40 L<\/option><option value="50">50 L<\/option><option value="60" selected>60 L<\/option>/);
+ assert.match(get('stationcards').innerHTML,/Custo para 60 L/);
+ get('liters').handlers.change({target:{value:'40'}});
+ assert.match(get('stationcards').innerHTML,/Custo para 40 L/);
+ get('liters').handlers.change({target:{value:'50'}});
+ assert.match(get('stationcards').innerHTML,/Custo para 50 L/);
+ await get('refresh').handlers.click();
+ assert.equal(requests.length,2);
+ assert.equal(get('badge').textContent,'● 1/6 postos confirmados');
+ assert.match(get('sourceNote').textContent,/HTTP 504/);
+ assert.equal(saved.carbugal.price,1.5); assert.equal(saved.carbugal.previous,1.55);
+ assert.equal(saved.carbugal.discount.card,'Teste');assert.equal(saved.carbugal.discount.perLiter,.1);
+ assert.equal(saved.cepsa.price,1.8);assert.equal(saved.cepsa.discount.percent,5);
+ assert.equal(saved.bp.price,2.249);
+ assert.match(get('stationcards').innerHTML,/Data da fonte/);
+ assert.equal(get('best').textContent,'Carbugal');
+ assert.match(get('bars').innerHTML,/Carbugal/);
+});
